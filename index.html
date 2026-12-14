@@ -10043,7 +10043,7 @@
         selected.clear();
         tableRows = api.rows(layer);
         render();
-        message(edits.length + "개 구간 수정, " + removals.length + "개 구간 삭제를 " + (layer === "proposed" ? "지도에 반영했습니다. 변경 도로구간의 저장 버튼으로 GitHub에 저장하세요." : "저장했습니다."));
+        message(edits.length + "개 구간 수정, " + removals.length + "개 구간 삭제를 " + (layer === "proposed" ? "GitHub에 저장했습니다." : "저장했습니다."));
       } catch (error) {
         const savedGroups = new Set(error.savedGroups || []);
         if (savedGroups.size) {
@@ -10057,7 +10057,7 @@
             .concat(api.rows(layer).filter(row => savedGroups.has(row.groupKey)));
           render();
         }
-        message((savedGroups.size ? savedGroups.size + "개 노선은 저장됨. 나머지 " : "") +
+        message((savedGroups.size ? layer === "proposed" ? "지도에만 반영됨. 변경 도로구간 → 저장으로 다시 시도하세요. " : savedGroups.size + "개 노선은 저장됨. 나머지 " : "") +
           "저장 실패: " + error.message, true);
       } finally { busy = false; setEditingUI(); }
     };
@@ -18220,6 +18220,27 @@
       let loadedBaseRoadGeoJSON = null;
       let baseRoadLoadState = "loading";
       let pendingBaseRoadGeoJSON = null;
+      async function persistProposedRoadChanges() {
+        const button = document.getElementById("baseRoadDatasetSave");
+        if (!button || button.disabled || baseRoadLoadState !== "ready") {
+          throw new Error("변경 도로구간을 불러오거나 저장 중입니다. 완료 후 다시 저장해 주세요.");
+        }
+        const pending = pendingBaseRoadGeoJSON;
+        const token = getRoadGithubToken();
+        if (!token) throw new Error("도로목록의 GitHub 저장 설정에서 토큰을 연결한 뒤 다시 저장해 주세요.");
+        const data = validateRoadDataset(buildCurrentChangedRoadGeoJSON(true), true);
+        button.disabled = true;
+        button.textContent = "저장 중";
+        try {
+          await overwriteGithubRoadFile(GYEONGJU_GITHUB.basePath, data, token, "Save proposed road edits");
+          loadedBaseRoadGeoJSON = data;
+          if (pendingBaseRoadGeoJSON === pending) pendingBaseRoadGeoJSON = null;
+          updateRoadDatasetManagerStatus();
+        } finally {
+          button.disabled = false;
+          button.textContent = "저장";
+        }
+      }
       let pendingChangedRoadGeoJSON = null;
       let captureChangedRoadPoint = null;
       let closeChangedRoadDrawing = null;
@@ -19984,6 +20005,7 @@
       async function saveRuralTableChanges(edits, removals, layer) {
         if (layer === "city") throw new Error("시도 속성테이블은 조회용입니다.");
         if (layer === "proposed" && (baseRoadLoadState !== "ready" || document.getElementById("baseRoadDatasetSave")?.disabled)) throw new Error("변경 도로구간 저장 또는 불러오기가 완료된 뒤 작업하세요.");
+        if (layer === "proposed" && !getRoadGithubToken()) throw new Error("도로목록의 GitHub 저장 설정에서 토큰을 연결한 뒤 다시 저장해 주세요.");
         if (edits.concat(removals).some(item => !!groups.get(item.groupKey)?.proposed !== (layer === "proposed"))) throw new Error("선택한 도로구분과 저장 대상이 다릅니다.");
         if (roadEditSaving || roadEditSessionGroupKey) {
           throw new Error("지도에서 진행 중인 편집을 먼저 종료해 주세요.");
@@ -20034,6 +20056,7 @@
               updateRoadDatasetManagerStatus();
             }
           }
+          if (layer === "proposed" && savedGroups.length) await persistProposedRoadChanges();
         } catch (error) {
           error.savedGroups = savedGroups;
           throw error;
@@ -26117,6 +26140,7 @@
           }
 
           await saveOnlineRoadEdits(group, payload);
+          if (group.proposed) await persistProposedRoadChanges();
 
           setRoadEditDirty(false);
           refreshEditedRoadGroup(groupKey);
@@ -26136,6 +26160,7 @@
           return true;
         } catch (error) {
           console.error(error);
+          if (group.proposed) setRoadEditDirty(true);
           alert("전체 라인 저장에 실패했습니다.\\n\\n" + error.message);
           return false;
         } finally {
