@@ -9675,6 +9675,27 @@
       overflow-y: auto !important;
     }
   }
+@media (min-width:701px) {
+  #listPanel #listResizeHandle {
+    position: relative !important;
+    flex: 0 0 28px !important;
+    height: 28px !important;
+    order: 999;
+    margin: 0 !important;
+    background: #f2f2f7 !important;
+    z-index: 110 !important;
+  }
+  #listPanel #listResizeHandle::after {
+    display: block !important;
+    top: auto !important;
+    bottom: 10px !important;
+    width: 68px !important;
+    height: 6px !important;
+  }
+  #listPanel #listResizeHandle:hover::after,
+  body.list-resizing #listPanel #listResizeHandle::after { background: #1475cf !important; }
+  body.list-resizing, body.list-resizing * { cursor: ns-resize !important; user-select: none !important; }
+}
 
 </style>
 
@@ -10210,7 +10231,7 @@
       </div>
       <button id="listClose" title="노선목록 접기" aria-label="노선목록 접기">×</button>
     </div>
-    <div id="listResizeHandle" title="드래그하여 메뉴 폭 조절" aria-label="메뉴 폭 조절"></div>
+    <div id="listResizeHandle" title="드래그하여 메뉴 높이 조절" aria-label="메뉴 높이 조절"></div>
 
     <div class="road-search-wrap">
       <input
@@ -16730,6 +16751,7 @@
       }
 
       function applyListHeight(height, remember, markUserAdjusted) {
+        if (listResizeActive && remember === false) markUserAdjusted = true;
         // 전달받은 height는 항상 실제 화면상 높이(visual px)임.
         const nextVisualHeight = clampListHeight(height);
         const scale = getListPanelVisualScale();
@@ -16915,6 +16937,7 @@
       }
 
       listResizeHandle.addEventListener("pointerdown", beginListResize);
+      listResizeHandle.addEventListener("lostpointercapture", finishListResize);
 
       // 손잡이를 벗어나도 계속 상하 조절되도록 window에서 이벤트를 받음.
       window.addEventListener(
@@ -27918,15 +27941,15 @@ html,body{width:100%;height:100%;margin:0;overflow:hidden;background:#111;font-f
 
   setCategoryMode("rural");
 
-  const bottomHandle = document.createElement("div");
-  bottomHandle.id = "listBottomResizeHandle";
-  bottomHandle.title = "위아래로 드래그하여 메뉴 높이 조절";
-  bottomHandle.setAttribute("aria-label", "메뉴 높이 조절");
-  panel.appendChild(bottomHandle);
+
+
+
+
+
 
   const desktopMedia = window.matchMedia("(min-width: 701px)");
   let dragState = null;
-  let resizeState = null;
+
 
   function clamp(value, min, max) {
     return Math.max(min, Math.min(max, value));
@@ -27934,12 +27957,14 @@ html,body{width:100%;height:100%;margin:0;overflow:hidden;background:#111;font-f
 
   function applyPanelPosition(left, top, save) {
     if (!desktopMedia.matches) return;
-    const width = panel.offsetWidth || 150;
-    const height = panel.offsetHeight || 360;
+    const rect = panel.getBoundingClientRect();
+    const scale = parseFloat(getComputedStyle(panel).zoom) || 1;
+    const width = rect.width || 150;
+    const height = rect.height || 360;
     const nextLeft = clamp(left, 6, Math.max(6, window.innerWidth - width - 6));
     const nextTop = clamp(top, 6, Math.max(6, window.innerHeight - height - 6));
-    panel.style.setProperty("left", nextLeft + "px", "important");
-    panel.style.setProperty("top", nextTop + "px", "important");
+    panel.style.setProperty("left", nextLeft / scale + "px", "important");
+    panel.style.setProperty("top", nextTop / scale + "px", "important");
     panel.style.setProperty("right", "auto", "important");
     panel.style.setProperty("bottom", "auto", "important");
     if (save) {
@@ -27950,30 +27975,18 @@ html,body{width:100%;height:100%;margin:0;overflow:hidden;background:#111;font-f
     }
   }
 
-  function applyPanelHeight(height, save) {
-    if (!desktopMedia.matches) return;
-    const rect = panel.getBoundingClientRect();
-    const maxHeight = Math.max(230, window.innerHeight - rect.top - 8);
-    const nextHeight = clamp(height, 230, maxHeight);
-    panel.style.setProperty("max-height", "none", "important");
-    panel.style.setProperty("height", nextHeight + "px", "important");
-    if (save) {
-      try { localStorage.setItem("roadListFloatHeight", String(Math.round(nextHeight))); } catch (e) {}
-    }
-  }
-
   function restoreFloatingPanel() {
     if (!desktopMedia.matches) return;
-    let left = 16, top = 16, height = Math.min(window.innerHeight * .48, 500);
+    let left = 16, top = 16;
     try {
       const savedLeft = Number(localStorage.getItem("roadListFloatLeft"));
       const savedTop = Number(localStorage.getItem("roadListFloatTop"));
-      const savedHeight = Number(localStorage.getItem("roadListFloatHeight"));
+
       if (Number.isFinite(savedLeft)) left = savedLeft;
       if (Number.isFinite(savedTop)) top = savedTop;
-      if (Number.isFinite(savedHeight) && savedHeight > 0) height = savedHeight;
+
     } catch (e) {}
-    applyPanelHeight(height, false);
+
     applyPanelPosition(left, top, false);
   }
 
@@ -28006,38 +28019,10 @@ html,body{width:100%;height:100%;margin:0;overflow:hidden;background:#111;font-f
   header.addEventListener("pointerup", finishDrag);
   header.addEventListener("pointercancel", finishDrag);
 
-  bottomHandle.addEventListener("pointerdown", function(event) {
-    if (!desktopMedia.matches || event.button !== 0) return;
-    resizeState = {
-      pointerId: event.pointerId,
-      startY: event.clientY,
-      startHeight: panel.getBoundingClientRect().height
-    };
-    bottomHandle.setPointerCapture(event.pointerId);
-    document.body.classList.add("list-window-resizing");
-    event.preventDefault();
-    event.stopPropagation();
-  });
-
-  bottomHandle.addEventListener("pointermove", function(event) {
-    if (!resizeState || event.pointerId !== resizeState.pointerId) return;
-    applyPanelHeight(resizeState.startHeight + (event.clientY - resizeState.startY), false);
-  });
-
-  function finishResize(event) {
-    if (!resizeState || (event && event.pointerId !== resizeState.pointerId)) return;
-    applyPanelHeight(panel.getBoundingClientRect().height, true);
-    resizeState = null;
-    document.body.classList.remove("list-window-resizing");
-  }
-  bottomHandle.addEventListener("pointerup", finishResize);
-  bottomHandle.addEventListener("pointercancel", finishResize);
-  bottomHandle.addEventListener("lostpointercapture", finishResize);
-
   window.addEventListener("resize", function() {
     if (!desktopMedia.matches) return;
     const rect = panel.getBoundingClientRect();
-    applyPanelHeight(rect.height, false);
+
     applyPanelPosition(rect.left, rect.top, false);
   });
 
