@@ -5392,7 +5392,15 @@
     background:transparent !important;
   }
 
-  #roadMenuRoadPage #listContent {
+  #roadMenuRoadPage > #roadCategoryHome {
+      flex: 0 0 auto;
+      position: sticky;
+      top: 0;
+      z-index: 5;
+      background: #f2f2f7 !important;
+    }
+
+    #roadMenuRoadPage #listContent {
     flex:1 1 auto;
     min-height:0;
     height:auto !important;
@@ -27866,7 +27874,8 @@ html,body{width:100%;height:100%;margin:0;overflow:hidden;background:#111;font-f
   cityDetail.appendChild(cityList);
   ruralDetail.appendChild(ruralTitle);
   ruralDetail.appendChild(ruralList);
-  listContent.insertBefore(home, listContent.firstChild);
+  // 노선 목록만 스크롤하고 도로구분 선택기는 상단에 유지한다.
+    listContent.before(home);
   listContent.insertBefore(cityDetail, document.getElementById("searchEmpty"));
   listContent.insertBefore(ruralDetail, document.getElementById("searchEmpty"));
 
