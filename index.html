@@ -18394,11 +18394,11 @@
         updateRoadDatasetManagerStatus();
       }
 
-      function buildCurrentChangedRoadGeoJSON(proposed = false) {
+      function buildCurrentChangedRoadGeoJSON(proposed = false, onlyGroupKey = null) {
         const features = [];
 
         groups.forEach(function(group) {
-          if (!group || group.layerId !== "rural" || !!group.proposed !== proposed) return;
+          if (!group || group.layerId !== "rural" || !!group.proposed !== proposed || (onlyGroupKey !== null && group.key !== onlyGroupKey)) return;
 
           syncRuralRouteDerivedFields(group);
 
@@ -18445,8 +18445,8 @@
         };
       }
 
-      function exportChangedRoadDatasetGeoJSON(proposed = false) {
-        const geojson = buildCurrentChangedRoadGeoJSON(proposed);
+      function exportChangedRoadDatasetGeoJSON(proposed = false, onlyGroupKey = null) {
+        const geojson = buildCurrentChangedRoadGeoJSON(proposed, onlyGroupKey);
 
         if (!geojson.features.length) {
           alert("내보낼 " + (proposed ? "변경" : "기존") + " 도로구간이 없습니다.");
@@ -18469,7 +18469,7 @@
           String(now.getMinutes()).padStart(2, "0");
 
         a.href = url;
-        a.download = (proposed ? "gyeongju_proposed_roads_" : "gyeongju_existing_roads_") + stamp + ".geojson";
+        a.download = (onlyGroupKey ? String(groups.get(onlyGroupKey)?.number || "route").replace(/[^\p{L}\p{N}_-]/gu, "_") + "_" : "") + (proposed ? "gyeongju_proposed_roads_" : "gyeongju_existing_roads_") + stamp + ".geojson";
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -18480,6 +18480,88 @@
       }
 
       window.exportChangedRoadDatasetGeoJSON = exportChangedRoadDatasetGeoJSON;
+
+      // 개별 노선 작업은 기존 전체 파일 교체 기능과 분리한다.
+      function assertRouteTransferReady(requireTarget) {
+        if (roadEditSessionGroupKey || roadEditSaving || roadGeometryEditState || closeChangedRoadDrawing) {
+          throw new Error("진행 중인 도로 편집 또는 선형 그리기를 저장하고 종료해 주세요.");
+        }
+        if (requireTarget && (baseRoadLoadState !== "ready" || document.getElementById("baseRoadDatasetSave")?.disabled)) {
+          throw new Error("변경 도로구간을 정상적으로 불러온 뒤, 저장 작업이 끝나면 다시 실행해 주세요.");
+        }
+      }
+
+      function getExistingTransferGroup(key) {
+        const group = groups.get(key || selectedRoadGroupKey || selectedKey);
+        if (!group || group.layerId !== "rural" || group.proposed) {
+          throw new Error("지도 또는 도로목록에서 기존 도로구간의 노선을 먼저 선택해 주세요.");
+        }
+        return group;
+      }
+
+      function mergeSingleProposedRoute(current, incoming) {
+        validateRoadDataset(incoming, true);
+        if (!incoming.features.length) throw new Error("노선 파일이 비어 있습니다.");
+        const numbers = new Set(incoming.features.map(f => getNumber(f.properties || {}, "rural")));
+        if (numbers.size !== 1) throw new Error("노선번호가 하나인 GeoJSON 파일만 추가할 수 있습니다.");
+        const number = Array.from(numbers)[0];
+        const duplicate = current.features.some(f => getNumber(f.properties || {}, "rural") === number);
+        // MultiLineString도 각각 독립 속성의 LineString으로 분리한다.
+        const features = incoming.features.flatMap(f => getLines(f.geometry).map(coords => ({
+          type: "Feature",
+          properties: Object.assign({}, f.properties || {}),
+          geometry: { type: "LineString", coordinates: coords.map(p => p.slice()) }
+        })));
+        return { number, duplicate, data: { type: "FeatureCollection", features: current.features.filter(f => getNumber(f.properties || {}, "rural") !== number).concat(features) } };
+      }
+
+      function addSingleProposedRoute(incoming) {
+        assertRouteTransferReady(true);
+        const previous = buildCurrentChangedRoadGeoJSON(true);
+        const result = mergeSingleProposedRoute(previous, incoming);
+        if (result.duplicate && !confirm(result.number + " 노선이 변경 도로구간에 이미 있습니다. 해당 노선 전체만 교체하시겠습니까? 다른 노선은 유지됩니다.")) return false;
+        const oldPending = pendingBaseRoadGeoJSON;
+        try {
+          drawBaseRoadDataset(result.data);
+          pendingBaseRoadGeoJSON = buildCurrentChangedRoadGeoJSON(true);
+        } catch (error) {
+          pendingBaseRoadGeoJSON = oldPending;
+          drawBaseRoadDataset(previous);
+          throw error;
+        }
+        const check = document.getElementById("baseRoadDatasetCheck");
+        if (check) check.checked = true;
+        setBaseRoadDatasetVisible(true);
+        updateRoadDatasetManagerStatus();
+        alert(result.number + " 노선 " + (result.duplicate ? "교체" : "추가") + " 완료. 변경 도로구간의 저장 버튼을 눌러 GitHub에 반영해 주세요.");
+        selectGroup("proposed::" + result.number);
+        return true;
+      }
+
+      let singleRouteTransferBusy = false;
+      async function handleExistingRouteTransfer(copy, key) {
+        if (singleRouteTransferBusy) return;
+        singleRouteTransferBusy = true;
+        try {
+          assertRouteTransferReady(copy);
+          const group = getExistingTransferGroup(key);
+          // 기존 노선의 온라인 편집정보까지 포함한다.
+          const payload = await fetchOnlineRoadEdits(group);
+          assertRouteTransferReady(copy);
+          if (groups.get(group.key) !== group) throw new Error("노선이 변경되었습니다. 다시 선택해 주세요.");
+          if (payload) applyOnlineRoadEdits(group, payload);
+          if (copy) {
+            addSingleProposedRoute(buildCurrentChangedRoadGeoJSON(false, group.key));
+          } else {
+            exportChangedRoadDatasetGeoJSON(false, group.key);
+          }
+        } catch (error) {
+          alert(error.message);
+        } finally {
+          singleRouteTransferBusy = false;
+        }
+      }
+
 
       function installRoadDatasetManager() {
         const roadPage = document.getElementById("roadMenuRoadPage");
@@ -18526,6 +18608,7 @@
                 '<label class="road-dataset-file-btn">파일 불러오기' +
                   '<input id="baseRoadDatasetFile" type="file" accept=".geojson,.json,application/geo+json,application/json">' +
                 '</label>' +
+                '<label class="road-dataset-file-btn">개별 노선 추가<input id="proposedSingleRouteFile" type="file" accept=".geojson,.json,application/geo+json,application/json"></label>' +
                 '<button id="drawChangedRoad" type="button">선형 그리기</button>' +
                 '<button id="baseRoadDatasetExport" type="button">다운로드</button>' +
                 '<button id="baseRoadDatasetSave" type="button">저장</button>' +
@@ -18557,7 +18640,9 @@
                 '<label class="road-dataset-file-btn">파일 불러오기' +
                   '<input id="changedRoadDatasetFile" type="file" accept=".geojson,.json,application/geo+json,application/json">' +
                 '</label>' +
-                '<button id="changedRoadDatasetExport" type="button">다운로드</button>' +
+                '<button id="changedRoadDatasetExport" type="button">전체 다운로드</button>' +
+                '<button id="existingSingleRouteExport" type="button">선택 노선 내보내기</button>' +
+                '<button id="existingSingleRouteCopy" type="button">변경 도로구간으로 복사</button>' +
                 '<button id="changedRoadDatasetSave" type="button">저장</button>' +
               '</div>' +
             '</div>' +
@@ -18899,9 +18984,35 @@
           selectGroup("proposed::" + getNumber(properties, "rural"));
         });
 
+        document.getElementById("existingSingleRouteExport").addEventListener("click", function() {
+          handleExistingRouteTransfer(false);
+        });
+        document.getElementById("existingSingleRouteCopy").addEventListener("click", function() {
+          handleExistingRouteTransfer(true);
+        });
+        document.getElementById("proposedSingleRouteFile").addEventListener("change", async function() {
+          const file = this.files && this.files[0];
+          this.value = "";
+          if (!file || singleRouteTransferBusy) return;
+          singleRouteTransferBusy = true;
+          try {
+            assertRouteTransferReady(true);
+            const data = await readRoadGeoJSONFile(file, true);
+            addSingleProposedRoute(data);
+          } catch (error) {
+            alert(error.message);
+          } finally {
+            singleRouteTransferBusy = false;
+          }
+        });
+
         baseFile.addEventListener("change", async function() {
           try {
-            pendingBaseRoadGeoJSON = await readRoadGeoJSONFile(this.files && this.files[0], true);
+            assertRouteTransferReady(true);
+            const replacement = await readRoadGeoJSONFile(this.files && this.files[0], true);
+            assertRouteTransferReady(true);
+            if (!confirm("변경 도로구간 전체를 새 파일로 교체하시겠습니까? 개별 노선만 추가하려면 개별 노선 추가를 사용하세요.")) { this.value = ""; return; }
+            pendingBaseRoadGeoJSON = replacement;
             drawBaseRoadDataset(pendingBaseRoadGeoJSON);
             updateRoadDatasetManagerStatus();
           } catch (error) {
@@ -25268,6 +25379,14 @@
           };
         }
 
+        popup.querySelectorAll(".single-route-export, .single-route-copy").forEach(function(button) {
+          button.onclick = function(event) {
+            event.preventDefault();
+            event.stopPropagation();
+            handleExistingRouteTransfer(button.classList.contains("single-route-copy"), button.dataset.routeKey);
+          };
+        });
+
         const exportBtn = popup.querySelector(".road-export-btn");
         if (exportBtn) {
           exportBtn.onclick = function() {
@@ -26123,6 +26242,10 @@
           '</button>' +
           '<div class="road-popup-actions road-advanced-menu" hidden>' +
             '<button type="button" class="road-export-btn">GeoJSON 저장</button>' +
+            (group.layerId === "rural" && !group.proposed
+              ? '<button type="button" class="single-route-export" data-route-key="' + escapeHTML(group.key) + '">선택 노선 내보내기</button>' +
+                '<button type="button" class="single-route-copy" data-route-key="' + escapeHTML(group.key) + '">변경 도로구간으로 복사</button>'
+              : '') +
           '</div>' +
         '</div>';
       }
