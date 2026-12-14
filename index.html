@@ -19436,6 +19436,12 @@
               captureChangedRoadPoint(event.latLng);
               return;
             }
+            const addState = roadGeometryEditState;
+            if (addState?.toolActive && addState.mode === "add" && event?.latLng) {
+              kakao.maps.event.preventMap();
+              appendRoadGeometryAddPoint(addState, event.latLng);
+              return;
+            }
             if (roadWidthMeasureMode) {
               kakao.maps.event.preventMap();
               measureRoadWidthAt(event.latLng, road);
@@ -22504,6 +22510,7 @@
         clearRoadGeometryJoinMarkers(state);
         clearRoadGeometryMergeHitLines(state);
         clearRoadGeometryAddPreview(state);
+        clearAddEndpointMarkers(state);
 
         if (state.addMapClickHandler) {
           try { kakao.maps.event.removeListener(map, "click", state.addMapClickHandler); } catch (e) {}
@@ -23676,65 +23683,107 @@
         }
       }
 
-      function snapAddedRoadPoint(state, position) {
-        if (!state || !position || !state.group) return position;
-
-        let best = null;
-        let bestDistance = ROAD_ENDPOINT_SNAP_METERS;
-
-        state.group.roads.forEach(function(itemRoad, roadIndex) {
-          if (!itemRoad) return;
-          const path =
-            (state.group.paths && state.group.paths[roadIndex]) ||
-            itemRoad.pathFine ||
-            [];
-          if (!path || path.length < 2) return;
-
-          [path[0], path[path.length - 1]].forEach(function(endpoint) {
-            const d = roadEditDistanceMeters(position, endpoint);
-            if (d <= bestDistance) {
-              bestDistance = d;
-              best = endpoint;
-            }
+      // 라인 추가: 선택한 노선의 모든 개별 구간 끝점(현재 선택선 포함).
+      function getAddEndpointCandidates(state) {
+        if (!state || !state.group) return [];
+        const result = [];
+        state.group.roads.forEach(function(road, index) {
+          const path = road === state.road && state.workingPath?.length >= 2
+            ? state.workingPath : (state.group.paths?.[index] || road.pathFine || []);
+          if (path.length < 2) return;
+          [path[0], path[path.length - 1]].forEach(function(position) {
+            result.push({ position, road });
           });
         });
+        return result;
+      }
 
-        return best
-          ? new kakao.maps.LatLng(best.getLat(), best.getLng())
-          : new kakao.maps.LatLng(position.getLat(), position.getLng());
+      function findAddEndpointSnap(state, position) {
+        if (!position) return null;
+        const projection = map.getProjection();
+        const point = projection && projection.containerPointFromCoords(position);
+        if (!point) return null;
+        let best = null, bestDistance = 15;
+        getAddEndpointCandidates(state).forEach(function(candidate) {
+          const p = projection.containerPointFromCoords(candidate.position);
+          if (!p) return;
+          const distance = Math.hypot(p.x - point.x, p.y - point.y);
+          if (distance <= bestDistance) {
+            best = candidate;
+            bestDistance = distance;
+          }
+        });
+        return best;
+      }
+
+      function clearAddEndpointMarkers(state) {
+        if (!state) return;
+        (state.addEndpointMarkers || []).forEach(marker => marker.setMap(null));
+        state.addEndpointMarkers = [];
+      }
+
+      function showAddEndpointMarkers(state) {
+        clearAddEndpointMarkers(state);
+        const seen = new Set();
+        getAddEndpointCandidates(state).forEach(function(candidate) {
+          const pos = candidate.position;
+          const key = pos.getLat() + "," + pos.getLng();
+          if (seen.has(key)) return;
+          seen.add(key);
+          const marker = new kakao.maps.Marker({
+            map, position: pos, clickable: true, draggable: false,
+            image: createRoadJoinMarkerImage(false, false), zIndex: 236
+          });
+          kakao.maps.event.addListener(marker, "click", function() {
+            if (roadGeometryEditState !== state || !state.toolActive || state.mode !== "add") return;
+            kakao.maps.event.preventMap();
+            appendRoadGeometryAddPoint(state, pos, candidate);
+          });
+          state.addEndpointMarkers.push(marker);
+        });
+      }
+
+      function snapAddedRoadPoint(state, position) {
+        const target = findAddEndpointSnap(state, position);
+        const result = target ? target.position : position;
+        return new kakao.maps.LatLng(result.getLat(), result.getLng());
+      }
+
+      function appendRoadGeometryAddPoint(state, position, exactTarget) {
+        if (!state || state !== roadGeometryEditState || !state.toolActive || state.mode !== "add" || !position) return false;
+        const target = exactTarget || findAddEndpointSnap(state, position);
+        const p = target ? target.position : position;
+        const previous = state.addPath[state.addPath.length - 1];
+        if (previous && previous.getLat() === p.getLat() && previous.getLng() === p.getLng()) return true;
+        state.addPath.push(new kakao.maps.LatLng(p.getLat(), p.getLng()));
+        renderRoadGeometryAddPreview(state);
+        setRoadEditDirty(true);
+        const help = document.getElementById("geometryEditHelp");
+        // 첫 점 스냅은 그리기 시작, 이후 끝점 스냅은 연결 완료.
+        if (target && state.addPath.length >= 2) {
+          finishRoadGeometryToolWithoutSave(state);
+          if (help) help.textContent = "기존 라인 끝점에 연결 완료 · 속성창의 저장 버튼을 눌러 반영하세요.";
+        } else if (help) {
+          help.textContent = target
+            ? "기존 끝점에 연결했습니다. 중간점을 그리고 다른 파란 끝점을 클릭하면 완료됩니다."
+            : "중간점을 클릭하거나 기존 파란 끝점에 스냅하여 완료하세요. 우클릭으로도 종료할 수 있습니다.";
+        }
+        return true;
       }
 
       function beginRoadGeometryAddMode(state) {
         if (!state) return;
-
         state.addPath = [];
         clearRoadGeometryAddPreview(state);
-
+        showAddEndpointMarkers(state);
         if (!state.addMapClickHandler) {
-          state.addMapClickHandler = function(mouseEvent) {
-            const activeState = roadGeometryEditState;
-            if (!activeState || activeState !== state || !activeState.toolActive || activeState.mode !== "add") return;
-            if (!mouseEvent || !mouseEvent.latLng) return;
-
+          state.addMapClickHandler = function(event) {
+            if (roadGeometryEditState !== state || !state.toolActive || state.mode !== "add" || !event?.latLng) return;
             kakao.maps.event.preventMap();
-
-            const snapped = snapAddedRoadPoint(activeState, mouseEvent.latLng);
-            activeState.addPath.push(snapped);
-            renderRoadGeometryAddPreview(activeState);
-            setRoadEditDirty(true);
-
-            const help = document.getElementById("geometryEditHelp");
-            if (help) {
-              help.textContent =
-                activeState.addPath.length < 2
-                  ? "두 번째 점을 클릭하세요."
-                  : "계속 클릭해 선형을 추가하세요. 작업이 끝나면 지도에서 우클릭하면 기능만 종료됩니다.";
-            }
+            appendRoadGeometryAddPoint(state, event.latLng);
           };
           kakao.maps.event.addListener(map, "click", state.addMapClickHandler);
         }
-        // 지도 우클릭은 모든 라인편집 도구의 "기능 종료"로 통일함.
-
         renderRoadGeometryAddPreview(state);
       }
 
@@ -23770,6 +23819,7 @@
         );
         if (!ok) return;
 
+        clearAddEndpointMarkers(state);
         state.pendingDelete = true;
         state.mode = "delete";
         state.toolActive = false;
@@ -24199,6 +24249,7 @@
         }
 
         if (activeMode === "add") {
+          clearAddEndpointMarkers(state);
           getRoadVisualLines(state.road).forEach(function(line) {
             if (line && !line.getMap()) line.setMap(map);
           });
@@ -24301,6 +24352,7 @@
         clearRoadGeometryMergeHitLines(state);
 
         if (nextMode !== "add") {
+          clearAddEndpointMarkers(state);
           clearRoadGeometryAddPreview(state);
           if (saveButton) saveButton.disabled = false;
         }
@@ -24358,7 +24410,7 @@
         if (state.previewLine) state.previewLine.setMap(null);
         if (state.previewHitLine) state.previewHitLine.setMap(null);
         if (help) {
-          help.textContent = "지도에서 새 라인의 첫 번째 점을 클릭하세요. 기존 끝점 1.5m 이내에서는 자동 스냅됩니다.";
+          help.textContent = "파란 끝점을 클릭해 시작하거나 지도에서 점을 그리세요. 다른 끝점 15px 이내에서 스냅 연결됩니다.";
         }
         map.setCursor("crosshair");
       }
@@ -24629,6 +24681,11 @@
           const state = roadGeometryEditState;
           if (!state || !state.toolActive || !mouseEvent || !mouseEvent.latLng) return;
 
+          if (state.mode === "add") {
+            kakao.maps.event.preventMap();
+            appendRoadGeometryAddPoint(state, mouseEvent.latLng);
+            return;
+          }
           if (state.mode === "split") {
             kakao.maps.event.preventMap();
             chooseRoadGeometrySplitPoint(state, mouseEvent.latLng);
