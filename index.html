@@ -18211,7 +18211,13 @@
         }
 
         const result = await response.json();
-        if (pathName === GYEONGJU_GITHUB.basePath) proposedLoadedSha = result.content?.sha || null;
+        if (pathName === GYEONGJU_GITHUB.basePath) {
+          const expected = await proposedFileHash(new TextEncoder().encode(contentText));
+          if (!result.commit?.sha || result.content?.sha !== expected) {
+            throw new Error("서버의 저장 결과가 전송한 파일과 일치하는지 확인할 수 없습니다. 편집 내용을 보관하고 서버 파일을 확인해 주세요.");
+          }
+          proposedLoadedSha = expected;
+        }
         return result;
       }
 
@@ -18230,16 +18236,40 @@
         if (response.status === 404) return null;
         if (!response.ok) throw new Error(fileName + " HTTP " + response.status);
         const bytes = new Uint8Array(await response.arrayBuffer());
+
+        const data = validateRoadDataset(JSON.parse(new TextDecoder().decode(bytes)), true);
+        proposedLoadedSha = await proposedFileHash(bytes);
+
+
+
+
+
+        return data;
+      }
+
+      async function proposedFileHash(bytes) {
         const header = new TextEncoder().encode("blob " + bytes.length + "\0");
         const blob = new Uint8Array(header.length + bytes.length);
         blob.set(header);
         blob.set(bytes, header.length);
-        const data = validateRoadDataset(JSON.parse(new TextDecoder().decode(bytes)), true);
         const hash = await crypto.subtle.digest("SHA-1", blob);
-        proposedLoadedSha = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("");
-        return data;
+        return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("");
       }
-
+      let proposedNoticeTimer;
+      function proposedNotice(message) {
+        let notice = document.getElementById("proposedSaveNotice");
+        if (!notice) {
+          notice = document.createElement("div");
+          notice.id = "proposedSaveNotice";
+          notice.setAttribute("role","status");
+          notice.style.cssText = "position:fixed;top:70px;left:50%;transform:translateX(-50%);z-index:2147483647;background:#153c42;color:white;border-radius:8px;padding:10px 16px;font:600 14px sans-serif;pointer-events:none";
+          document.body.appendChild(notice);
+        }
+        clearTimeout(proposedNoticeTimer);
+        notice.textContent = message;
+        notice.hidden = false;
+        proposedNoticeTimer = setTimeout(() => { notice.hidden = true; }, 3200);
+      }
       function clearLegacyRoadDatasetStorage() {
         try {
           localStorage.removeItem("gyeongjuBaseRoadGeoJSON");
@@ -18264,10 +18294,15 @@
         button.disabled = true;
         button.textContent = "저장 중";
         try {
+          proposedNotice("변경 노선 서버 저장 중…");
           await overwriteGithubRoadFile(GYEONGJU_GITHUB.basePath, data, token, "Save proposed road edits");
           loadedBaseRoadGeoJSON = data;
           if (pendingBaseRoadGeoJSON === pending) pendingBaseRoadGeoJSON = null;
           updateRoadDatasetManagerStatus();
+          proposedNotice(pendingBaseRoadGeoJSON ? "서버 저장 완료 · 추가 변경사항 미저장" : "변경 노선 서버 저장 완료");
+        } catch (error) {
+          proposedNotice("서버 저장 미확인 · 편집 내용 유지");
+          throw error;
         } finally {
           button.disabled = false;
           button.textContent = "저장";
@@ -19040,6 +19075,7 @@
           setBaseRoadDatasetVisible(true);
           refreshRoadDatasets();
           selectGroup("proposed::" + getNumber(properties, "rural"));
+          proposedNotice("지도에 추가됨 · 변경 도로구간의 저장을 눌러 주세요");
         });
 
         document.getElementById("existingSingleRouteExport").addEventListener("click", function() {
@@ -19112,28 +19148,11 @@
             return;
           }
 
-          const pendingAtSave = pendingBaseRoadGeoJSON;
-          const savingData = validateRoadDataset(buildCurrentChangedRoadGeoJSON(true), true);
-          baseSave.disabled = true;
-          baseSave.textContent = "저장 중";
-
           try {
-            await testRoadGithubConnection(token);
+            await persistProposedRoadChanges();
             rememberRoadGithubToken(token);
             updateRoadGithubConnectionStatus("GitHub 연결됨", true);
-
-            await overwriteGithubRoadFile(
-              GYEONGJU_GITHUB.basePath,
-              savingData,
-              token,
-              "Save proposed road segments"
-            );
-
             savePrompt.textContent = "";
-            loadedBaseRoadGeoJSON = savingData;
-            baseRoadLoadState = "ready";
-            if (pendingBaseRoadGeoJSON === pendingAtSave) pendingBaseRoadGeoJSON = null;
-            updateRoadDatasetManagerStatus();
 
             alert(
               "변경 도로구간을 GitHub의 " +
@@ -21195,7 +21214,7 @@
           let saved = false;
 
           if (roadGeometryEditState && roadGeometryEditState.groupKey === groupKey) {
-            saved = await saveRoadGeometryEdit({ keepEditing: true });
+            saved = await saveRoadGeometryEdit({ keepEditing: true, deferProposed: true });
             if (!saved) {
               syncRoadPopupEditToggle(groupKey, true);
               return;
@@ -21599,10 +21618,11 @@
         }
       }
 
-      async function saveOnlineRoadEdits(group, payload) {
+      async function saveOnlineRoadEdits(group, payload, deferProposed = false) {
         if (group.proposed) {
           pendingBaseRoadGeoJSON = buildCurrentChangedRoadGeoJSON(true);
           updateRoadDatasetManagerStatus();
+          if (!deferProposed) await persistProposedRoadChanges();
           return;
         }
         const editKey = sacheonRoadEditKey(group);
@@ -24806,7 +24826,7 @@
 
       window.startRoadGeometryEdit = startRoadGeometryEdit;
 
-      async function commitPendingRoadGeometryDelete(state, keepEditing) {
+      async function commitPendingRoadGeometryDelete(state, keepEditing, deferProposed) {
         const group = state && state.group;
         const road = state && state.road;
         if (!group || !road || !state.pendingDelete) return false;
@@ -24829,7 +24849,7 @@
           roads: {}
         };
 
-        await saveOnlineRoadEdits(group, payload);
+        await saveOnlineRoadEdits(group, payload, deferProposed);
 
         const nextIndex = Math.max(
           0,
@@ -24883,7 +24903,7 @@
         if (state.pendingDelete) {
           try {
             roadEditSaving = true;
-            return await commitPendingRoadGeometryDelete(state, keepEditing);
+            return await commitPendingRoadGeometryDelete(state, keepEditing, options.deferProposed);
           } catch (error) {
             console.error(error);
             alert("라인 삭제 저장에 실패했습니다.\n\n" + error.message);
@@ -25214,7 +25234,7 @@
             payload.roads = {};
           }
 
-          await saveOnlineRoadEdits(group, payload);
+          await saveOnlineRoadEdits(group, payload, options.deferProposed);
 
           clearRoadGeometryEdit(true);
 
@@ -26172,7 +26192,7 @@
           }
 
           await saveOnlineRoadEdits(group, payload);
-          if (group.proposed) await persistProposedRoadChanges();
+
 
           setRoadEditDirty(false);
           refreshEditedRoadGroup(groupKey);
@@ -26213,7 +26233,7 @@
           roadGeometryEditState.groupKey === groupKey
         ) {
           // 편집 아래의 저장 버튼 하나로 현재 라인 geometry를 먼저 저장함.
-          saved = await saveRoadGeometryEdit({ keepEditing: true });
+          saved = await saveRoadGeometryEdit({ keepEditing: true, deferProposed: true });
           if (!saved) return false;
         }
 
@@ -26344,7 +26364,7 @@
             null,
             true
           ) +
-          (newRoad ? '<div class="road-dataset-actions"><button type="submit">변경 도로구간에 추가</button></div>' : "") +
+          (newRoad ? '<div class="road-dataset-actions"><button type="submit">지도에 추가 (저장 전)</button></div>' : "") +
         '</form>';
       }
 
