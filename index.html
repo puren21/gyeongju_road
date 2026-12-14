@@ -9790,7 +9790,7 @@
     }
     function setEditingUI() {
       $("#roadTableEdit").setAttribute("aria-pressed", String(editing));
-      $("#roadTableEdit").disabled = busy;
+      $("#roadTableEdit").disabled = busy || layer === "city";
       $("#roadTableDelete").disabled = busy || !editing || !selected.size;
       $("#roadTableSave").disabled = busy || (!changes.size && !deleted.size);
       $("#roadTableCancel").disabled = busy || (!changes.size && !deleted.size);
@@ -9828,7 +9828,7 @@
           ? Number(av) - Number(bv) : collator.compare(av, bv);
         return comparison * sortDirection || collator.compare(a.groupKey, b.groupKey) || a.index - b.index;
       });
-      $("#roadTableTitle").textContent = layer === "city" ? "시도 속성테이블" : "농어촌도로 속성테이블";
+      $("#roadTableTitle").textContent = layer === "city" ? "시도 속성테이블" : layer === "proposed" ? "변경 농어촌도로 속성테이블" : "기존 농어촌도로 속성테이블";
       panel.querySelectorAll("[data-table-layer]").forEach(button => {
         button.setAttribute("aria-pressed", String(button.dataset.tableLayer === layer));
       });
@@ -9872,7 +9872,12 @@
     }
     async function open(nextLayer) {
       if (busy) return;
+      if (nextLayer !== layer && (changes.size || deleted.size)) {
+        alert("현재 속성테이블의 변경사항을 저장하거나 취소한 뒤 다른 도로구분을 선택하세요.");
+        return;
+      }
       layer = nextLayer;
+      editing = false;
       if (!changes.size && !deleted.size) tableRows = api.rows(layer);
       selected.clear();
       $("#roadTableSearch").value = "";
@@ -10032,13 +10037,13 @@
       setEditingUI();
       message("수정·삭제 내용을 저장하고 있습니다.");
       try {
-        await api.save(edits, removals);
+        await api.save(edits, removals, layer);
         changes.clear();
         deleted.clear();
         selected.clear();
         tableRows = api.rows(layer);
         render();
-        message(edits.length + "개 구간 수정, " + removals.length + "개 구간 삭제를 저장했습니다.");
+        message(edits.length + "개 구간 수정, " + removals.length + "개 구간 삭제를 " + (layer === "proposed" ? "지도에 반영했습니다. 변경 도로구간의 저장 버튼으로 GitHub에 저장하세요." : "저장했습니다."));
       } catch (error) {
         const savedGroups = new Set(error.savedGroups || []);
         if (savedGroups.size) {
@@ -17050,8 +17055,8 @@
           const activeCategory = window.sacheonRoadCategoryMode || "rural";
           count = Array.from(document.querySelectorAll(".list-item")).filter(function(item) {
             const group = groups.get(item.dataset.key);
-            const categoryMatch = !!group && (activeCategory === "city" ? group.layerId === "city" : group.layerId !== "city");
-            return categoryMatch && isRoadDatasetListed(group) && isRoadGroupKindVisible(group);
+            const categoryMatch = !!group && (activeCategory === "city" ? group.layerId === "city" : group.layerId === "rural" && !!group.proposed === (activeCategory === "proposed"));
+            return categoryMatch && isRoadGroupKindVisible(group);
           }).length;
         }
         const resultCount = document.getElementById("searchResultCount");
@@ -17066,8 +17071,8 @@
 
         document.querySelectorAll(".list-item").forEach(function(item) {
           const group = groups.get(item.dataset.key);
-          const categoryMatch = !!group && (activeCategory === "city" ? group.layerId === "city" : group.layerId !== "city");
-          const visible = categoryMatch && isRoadDatasetListed(group) &&
+          const categoryMatch = !!group && (activeCategory === "city" ? group.layerId === "city" : group.layerId === "rural" && !!group.proposed === (activeCategory === "proposed"));
+          const visible = categoryMatch &&
             roadNumberMatches(group, query) && isRoadGroupKindVisible(group);
           item.style.display = visible ? "block" : "none";
 
@@ -19976,7 +19981,10 @@
         }
       }
 
-      async function saveRuralTableChanges(edits, removals) {
+      async function saveRuralTableChanges(edits, removals, layer) {
+        if (layer === "city") throw new Error("시도 속성테이블은 조회용입니다.");
+        if (layer === "proposed" && (baseRoadLoadState !== "ready" || document.getElementById("baseRoadDatasetSave")?.disabled)) throw new Error("변경 도로구간 저장 또는 불러오기가 완료된 뒤 작업하세요.");
+        if (edits.concat(removals).some(item => !!groups.get(item.groupKey)?.proposed !== (layer === "proposed"))) throw new Error("선택한 도로구분과 저장 대상이 다릅니다.");
         if (roadEditSaving || roadEditSessionGroupKey) {
           throw new Error("지도에서 진행 중인 편집을 먼저 종료해 주세요.");
         }
@@ -20014,13 +20022,17 @@
               roads: {},
               geometries: {}
             };
-            await saveOnlineRoadEdits(group, payload);
+            if (!group.proposed) await saveOnlineRoadEdits(group, payload);
             savedGroups.push(key);
             if (selectedRoadGroupKey === key) {
               closeRoadPopup();
               clearSelectedRoadHighlight();
             }
             applyOnlineRoadEdits(group, payload);
+            if (group.proposed) {
+              pendingBaseRoadGeoJSON = buildCurrentChangedRoadGeoJSON(true);
+              updateRoadDatasetManagerStatus();
+            }
           }
         } catch (error) {
           error.savedGroups = savedGroups;
@@ -20039,14 +20051,14 @@
       }
 
       window.initGyeongjuAttributeTable({
-        rows: function () {
+        rows: function (layer) {
           return Array.from(groups.values())
-            .filter(group => group.layerId === "rural" && !group.proposed)
+            .filter(group => layer === "city" ? group.layerId === "city" : group.layerId === "rural" && !!group.proposed === (layer === "proposed"))
             .flatMap(group => group.roads.map((road, index) => ({
               groupKey: group.key,
               number: group.number,
               index: index,
-              layerId: "rural",
+              layerId: group.layerId,
               original: { road, snapshot: roadTableSnapshot(road) },
               properties: { ...road.properties },
               status: roadStatusLabel(road.statusKey),
@@ -20061,7 +20073,13 @@
           const group = groups.get(key);
           if (group && !roadEditSessionGroupKey) selectGroup(key, group.roads[index]);
         },
-        load: function () { return ruralTableReady; },
+        load: async function (layer) {
+          await ruralTableReady;
+          if (layer === "proposed") {
+            while (baseRoadLoadState === "loading") await new Promise(resolve => setTimeout(resolve, 100));
+            if (baseRoadLoadState !== "ready") throw new Error("변경 도로구간을 먼저 불러와 주세요.");
+          }
+        },
         save: saveRuralTableChanges
       });
 
@@ -27660,7 +27678,7 @@ html,body{width:100%;height:100%;margin:0;overflow:hidden;background:#111;font-f
     if (name === "roads" && window.matchMedia && window.matchMedia("(max-width:700px)").matches) {
       const categorySelect = document.getElementById("roadCategorySelect");
       if (categorySelect) {
-        categorySelect.value = "rural";
+        categorySelect.value = window.sacheonRoadCategoryMode || "rural";
         categorySelect.dispatchEvent(new Event("change", { bubbles:true }));
       }
     }
@@ -27739,7 +27757,8 @@ html,body{width:100%;height:100%;margin:0;overflow:hidden;background:#111;font-f
     '<label class="road-category-select-label" for="roadCategorySelect">도로구분</label>' +
     '<div class="road-category-select-wrap">' +
       '<select id="roadCategorySelect" aria-label="도로구분 선택">' +
-        '<option value="rural" selected>농어촌도로</option>' +
+        '<option value="rural" selected>기존 농어촌도로</option>' +
+        '<option value="proposed">변경 농어촌도로</option>' +
         '<option value="city">시도</option>' +
       '</select>' +
     '</div>';
@@ -27766,13 +27785,19 @@ html,body{width:100%;height:100%;margin:0;overflow:hidden;background:#111;font-f
   const categorySelect = home.querySelector("#roadCategorySelect");
 
   function setCategoryMode(mode) {
-    categoryMode = mode === "city" ? "city" : "rural";
+    categoryMode = mode === "city" ? "city" : mode === "proposed" ? "proposed" : "rural";
     window.sacheonRoadCategoryMode = categoryMode;
+    ruralTitle.textContent = categoryMode === "proposed" ? "변경 농어촌도로" : "기존 농어촌도로";
+    const tableButton = document.querySelector(".road-table-launchers [data-road-table]");
+    if (tableButton) {
+      tableButton.dataset.roadTable = categoryMode;
+      tableButton.textContent = (categoryMode === "city" ? "시도" : categoryMode === "proposed" ? "변경 농어촌도로" : "기존 농어촌도로") + " 속성테이블 보기";
+    }
     home.classList.add("is-visible");
     cityDetail.classList.toggle("is-visible", categoryMode === "city");
-    ruralDetail.classList.toggle("is-visible", categoryMode === "rural");
+    ruralDetail.classList.toggle("is-visible", categoryMode !== "city");
     cityDetail.style.setProperty("display", categoryMode === "city" ? "block" : "none", "important");
-    ruralDetail.style.setProperty("display", categoryMode === "rural" ? "block" : "none", "important");
+    ruralDetail.style.setProperty("display", categoryMode !== "city" ? "block" : "none", "important");
     if (categorySelect && categorySelect.value !== categoryMode) {
       categorySelect.value = categoryMode;
     }
@@ -27781,11 +27806,11 @@ html,body{width:100%;height:100%;margin:0;overflow:hidden;background:#111;font-f
 
   if (categorySelect) {
     categorySelect.addEventListener("change", function() {
+      setCategoryMode(this.value);
       if (searchInput) {
         searchInput.value = "";
         searchInput.dispatchEvent(new Event("input", { bubbles: true }));
       }
-      setCategoryMode(this.value);
       if (typeof showAllRoadList === "function") {
         showAllRoadList();
         if (typeof updateRoadSearchCount === "function") updateRoadSearchCount();
