@@ -18608,7 +18608,18 @@
         return { number, duplicate, data: { type: "FeatureCollection", features: current.features.filter(f => getNumber(f.properties || {}, "rural") !== number).concat(features) } };
       }
 
-      function addSingleProposedRoute(incoming) {
+      async function saveAddedProposedRoads() {
+        try {
+          await persistProposedRoadChanges();
+          return true;
+        } catch (error) {
+          updateRoadDatasetManagerStatus();
+          alert("서버 저장 미확인 · 지도에 변경 내용이 남아 있습니다.\n" + error.message + "\n같은 노선을 다시 추가하지 마세요. 변경 도로구간의 저장 버튼으로 재시도할 수 있습니다.");
+          return false;
+        }
+      }
+
+      async function addSingleProposedRoute(incoming) {
         assertRouteTransferReady(true);
         const previous = buildCurrentChangedRoadGeoJSON(true);
         const result = mergeSingleProposedRoute(previous, incoming);
@@ -18626,9 +18637,9 @@
         if (check) check.checked = true;
         setBaseRoadDatasetVisible(true);
         updateRoadDatasetManagerStatus();
-        alert(result.number + " 노선 " + (result.duplicate ? "교체" : "추가") + " 완료. 변경 도로구간의 저장 버튼을 눌러 GitHub에 반영해 주세요.");
+        const saved = await saveAddedProposedRoads();
         selectGroup("proposed::" + result.number);
-        return true;
+        return saved;
       }
 
       let singleRouteTransferBusy = false;
@@ -18644,7 +18655,7 @@
           if (groups.get(group.key) !== group) throw new Error("노선이 변경되었습니다. 다시 선택해 주세요.");
           if (payload) applyOnlineRoadEdits(group, payload);
           if (copy) {
-            addSingleProposedRoute(buildCurrentChangedRoadGeoJSON(false, group.key));
+            await addSingleProposedRoute(buildCurrentChangedRoadGeoJSON(false, group.key));
           } else {
             exportChangedRoadDatasetGeoJSON(false, group.key);
           }
@@ -18701,7 +18712,7 @@
                 '<label class="road-dataset-file-btn">파일 불러오기' +
                   '<input id="baseRoadDatasetFile" type="file" accept=".geojson,.json,application/geo+json,application/json">' +
                 '</label>' +
-                '<label class="road-dataset-file-btn">개별 노선 추가<input id="proposedSingleRouteFile" type="file" accept=".geojson,.json,application/geo+json,application/json"></label>' +
+                '<label class="road-dataset-file-btn">개별 노선 추가·저장<input id="proposedSingleRouteFile" type="file" accept=".geojson,.json,application/geo+json,application/json"></label>' +
                 '<button id="drawChangedRoad" type="button">선형 그리기</button>' +
                 '<button id="baseRoadDatasetExport" type="button">다운로드</button>' +
                 '<button id="baseRoadDatasetSave" type="button">저장</button>' +
@@ -18735,7 +18746,7 @@
                 '</label>' +
                 '<button id="changedRoadDatasetExport" type="button">전체 다운로드</button>' +
                 '<button id="existingSingleRouteExport" type="button">선택 노선 내보내기</button>' +
-                '<button id="existingSingleRouteCopy" type="button">변경 도로구간으로 복사</button>' +
+                '<button id="existingSingleRouteCopy" type="button">변경 도로구간에 복사·저장</button>' +
                 '<button id="changedRoadDatasetSave" type="button">저장</button>' +
               '</div>' +
             '</div>' +
@@ -19048,7 +19059,7 @@
           if (event.key === "Escape" && !drawing.hidden) cancelDrawing();
         });
 
-        fields.addEventListener("submit", function(event) {
+        fields.addEventListener("submit", async function(event) {
           event.preventDefault();
           const number = fields.elements.number.value.trim();
           if (!number || number === "-") {
@@ -19074,8 +19085,9 @@
           baseCheck.checked = true;
           setBaseRoadDatasetVisible(true);
           refreshRoadDatasets();
+          await saveAddedProposedRoads();
           selectGroup("proposed::" + getNumber(properties, "rural"));
-          proposedNotice("지도에 추가됨 · 변경 도로구간의 저장을 눌러 주세요");
+
         });
 
         document.getElementById("existingSingleRouteExport").addEventListener("click", function() {
@@ -19092,7 +19104,7 @@
           try {
             assertRouteTransferReady(true);
             const data = await readRoadGeoJSONFile(file, true);
-            addSingleProposedRoute(data);
+            await addSingleProposedRoute(data);
           } catch (error) {
             alert(error.message);
           } finally {
@@ -26364,7 +26376,7 @@
             null,
             true
           ) +
-          (newRoad ? '<div class="road-dataset-actions"><button type="submit">지도에 추가 (저장 전)</button></div>' : "") +
+          (newRoad ? '<div class="road-dataset-actions"><button type="submit">추가 및 서버 저장</button></div>' : "") +
         '</form>';
       }
 
@@ -26382,7 +26394,7 @@
             '<button type="button" class="road-export-btn">GeoJSON 저장</button>' +
             (group.layerId === "rural" && !group.proposed
               ? '<button type="button" class="single-route-export" data-route-key="' + escapeHTML(group.key) + '">선택 노선 내보내기</button>' +
-                '<button type="button" class="single-route-copy" data-route-key="' + escapeHTML(group.key) + '">변경 도로구간으로 복사</button>'
+                '<button type="button" class="single-route-copy" data-route-key="' + escapeHTML(group.key) + '">변경 도로구간에 복사·저장</button>'
               : '') +
           '</div>' +
         '</div>';
