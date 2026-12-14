@@ -11856,7 +11856,7 @@
 
       function invalidateRoadVisibilityCache() {
         allRoads.forEach(function(road) {
-          road._visible = false;
+          road._visible = null; // 아직 지도 표시 여부를 확인하지 않은 상태
           road._visualTier = null;
         });
 
@@ -18285,7 +18285,7 @@
         baseRoadDatasetVisible = !!visible;
         try { localStorage.setItem("gyeongjuBaseRoadVisible", visible ? "1" : "0"); } catch (error) {}
         filterRoadList(roadSearch.value);
-        invalidateRoadVisibilityCache();
+
         applyRoadVisibility();
         updateLabels();
       }
@@ -18294,7 +18294,7 @@
         changedRoadDatasetVisible = !!visible;
         try { localStorage.setItem("gyeongjuChangedRoadVisible", visible ? "1" : "0"); } catch (error) {}
         filterRoadList(roadSearch.value);
-        invalidateRoadVisibilityCache();
+
         applyRoadVisibility();
         updateLabels();
       }
