@@ -18167,16 +18167,27 @@
           );
         }
 
-        const sha = await getGithubFileSha(pathName, token);
+        const sha = await getGithubFileSha(pathName, token); 
+        if (pathName === GYEONGJU_GITHUB.basePath) {
+          if (!proposedLoadedSha || sha !== proposedLoadedSha) {
+            throw new Error("서버의 변경 노선이 현재 화면과 달라 전체 덮어쓰기를 중단했습니다. 변경 도로구간을 GeoJSON으로 내보내 보관한 뒤 새로고침하고 수정한 노선만 다시 반영해 주세요.");
+          }
+          const numbers = data => new Set((data?.features || []).map(f => getNumber(f.properties, "rural")));
+          const next = numbers(geojson);
+          const missing = [...numbers(loadedBaseRoadGeoJSON)].filter(n => !next.has(n));
+          if (missing.length && !confirm("저장하면 다음 " + missing.length + "개 노선 전체가 삭제됩니다.\n" + missing.join(", ") + "\n정말 삭제하시겠습니까?")) {
+            throw new Error("노선 삭제를 취소하여 서버 파일을 유지했습니다.");
+          }
+        }
         const contentText = JSON.stringify(geojson);
         const payload = {
           message: message,
           content: roadUtf8ToBase64(contentText),
           branch: GYEONGJU_GITHUB.branch
         };
+        // 저장 직전 확인한 파일 버전으로 동시 수정을 방지함.
 
-        // GitHub Contents API는 기존 파일 덮어쓰기 시 SHA가 필요하지만,
-        // 내용은 읽거나 합치지 않고 새 GeoJSON 전체로 완전히 교체함.
+
         if (sha) payload.sha = sha;
 
         const url =
@@ -18199,14 +18210,34 @@
           );
         }
 
-        return await response.json();
+        const result = await response.json();
+        if (pathName === GYEONGJU_GITHUB.basePath) proposedLoadedSha = result.content?.sha || null;
+        return result;
       }
 
       async function fetchOptionalRoadGeoJSON(fileName) {
-        const response = await fetch(encodeURI(fileName), { cache: "no-cache" });
+        proposedLoadedSha = null;
+        const token = getRoadGithubToken();
+        let response;
+        if (token) {
+          const gh = GYEONGJU_GITHUB;
+          const url = "https://api.github.com/repos/" + gh.owner + "/" + gh.repo + "/contents/" + encodeURI(fileName) + "?ref=" + encodeURIComponent(gh.branch) + "&_=" + Date.now();
+          try {
+            response = await fetch(url, {cache:"no-store",headers:{...roadGithubHeaders(token),Accept:"application/vnd.github.raw+json"}});
+          } catch (error) { console.warn("변경 노선 원본 조회 실패",error); }
+        }
+        if (!response?.ok) response = await fetch(encodeURI(fileName) + "?_=" + Date.now(), { cache: "no-store" });
         if (response.status === 404) return null;
         if (!response.ok) throw new Error(fileName + " HTTP " + response.status);
-        return validateRoadDataset(await response.json(), true);
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        const header = new TextEncoder().encode("blob " + bytes.length + "\0");
+        const blob = new Uint8Array(header.length + bytes.length);
+        blob.set(header);
+        blob.set(bytes, header.length);
+        const data = validateRoadDataset(JSON.parse(new TextDecoder().decode(bytes)), true);
+        const hash = await crypto.subtle.digest("SHA-1", blob);
+        proposedLoadedSha = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("");
+        return data;
       }
 
       function clearLegacyRoadDatasetStorage() {
@@ -18217,6 +18248,7 @@
       }
 
       // ===== 기존 도로구간 비교 레이어 =====
+      let proposedLoadedSha = null;
       let loadedBaseRoadGeoJSON = null;
       let baseRoadLoadState = "loading";
       let pendingBaseRoadGeoJSON = null;
