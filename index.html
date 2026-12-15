@@ -18062,6 +18062,11 @@
 
       function addFeature(feature, layerId, proposed = false) {
         const properties = feature.properties || {};
+        if (layerId === "rural") {
+          for (const field of ["number","NUM","노선번호"]) {
+            if (typeof properties[field] === "string") properties[field] = currentRuralNumber(properties[field]);
+          }
+        }
 
         if (layerId === "rural") {
           normalizeRuralRoadAutoStatus(properties);
@@ -20586,7 +20591,7 @@
             const key = String(row.route_number);
             const parts = key.split(":");
             const kind = parts[1] || "";
-            const number = parts.slice(2).join(":");
+            const number = kind === "rural" ? currentRuralNumber(parts.slice(2).join(":")) : parts.slice(2).join(":");
             return {
               key: key,
               kind: kind,
@@ -21673,10 +21678,18 @@
 
       window.openRoadEditor = openRoadEditor;
 
+      // 노선 표시명은 변경하되 기존 편집·메모의 저장 키는 유지한다.
+      function currentRuralNumber(value) {
+        return String(value).replace(/^양북/, "문무대왕");
+      }
+      function routeStorageNumber(group) {
+        const number = String(group.number || group.key || "");
+        return group.layerId === "rural" ? number.replace(/^문무대왕(?=102$|20[2-8]$|30[1-3]$)/, "양북") : number;
+      }
       function sacheonRoadEditKey(group) {
         if (!group) return "";
         const kind = group.layerId === "city" ? "city" : "rural";
-        return "sacheon-edit:" + kind + ":" + String(group.number || group.key || "");
+        return "sacheon-edit:" + kind + ":" + routeStorageNumber(group);
       }
 
       const RURAL_ONLINE_EDIT_PREFIX = "sacheon-edit:rural:";
@@ -21706,7 +21719,7 @@
 
       function applyRuralOnlineRoadEdits(edits) {
         edits.forEach(function(row) {
-          const group = groups.get("rural::" + row.route_number.slice(RURAL_ONLINE_EDIT_PREFIX.length));
+          const group = groups.get("rural::" + currentRuralNumber(row.route_number.slice(RURAL_ONLINE_EDIT_PREFIX.length)));
           if (!group || !row.memo) return;
           try {
             applyOnlineRoadEdits(group, JSON.parse(row.memo), false);
@@ -26018,7 +26031,7 @@
       function sacheonMemoKey(group) {
         if (!group) return "";
         const kind = group.layerId === "city" ? "city" : "rural";
-        return "gyeongju:" + kind + ":" + String(group.number || group.key || "");
+        return "gyeongju:" + kind + ":" + routeStorageNumber(group);
       }
 
       function routeMemoBlock(group) {
@@ -27321,7 +27334,7 @@ html,body{width:100%;height:100%;margin:0;overflow:hidden;background:#111;font-f
         }
 
         const number = safe(properties.number || properties.NUM || properties["노선번호"]);
-        return number === "현고304" ? "현곡304" : number;
+        return number === "현고304" ? "현곡304" : currentRuralNumber(number);
       }
 
       function getColor(properties, layerId) {
