@@ -10857,7 +10857,8 @@
         const root = document.getElementById("referenceLayers");
         if (!root || root.children.length) return;
         const layers = [
-          {id:"urban", name:"도시지역", file:"reference/urban-area.geojson", color:"#007f82"}
+          {id:"urban", name:"도시지역", file:"reference/urban-area.geojson", color:"#007f82"},
+          {id:"plannedRoads",name:"도시계획도로",file:"reference/planned-roads.geojson",color:"#8438c5",weight:1,fill:0.32,z:-5}
         ];
         for (const layer of layers) {
           const row = document.createElement("label");
@@ -10878,15 +10879,35 @@
             const result = [];
             for (const {geometry:g} of data.features) {
               for (const rings of g.type === "MultiPolygon" ? g.coordinates : [g.coordinates]) {
-                const path = rings.map(ring => ring.map(([lng,lat]) => new kakao.maps.LatLng(lat,lng)));
-                result.push(new kakao.maps.Polygon({ path, clickable:false, zIndex:-10,
-                  strokeColor:layer.color,strokeWeight:1.5,strokeOpacity:0.88,
-                  fillColor:layer.color,fillOpacity:0.16 }));
+                const bounds = new kakao.maps.LatLngBounds();
+                const path = rings.map(ring => ring.map(([lng,lat]) => {
+                  const point = new kakao.maps.LatLng(lat,lng);
+                  bounds.extend(point);
+                  return point;
+                }));
+                result.push({path,sw:bounds.getSouthWest(),ne:bounds.getNorthEast(),shape:null,visible:false});
               }
             }
             if (!result.length) throw Error("empty layer");
             return result;
           }
+          function refreshReference() {
+            if (!shapes) return;
+            const bounds = map.getBounds(), sw = bounds.getSouthWest(), ne = bounds.getNorthEast();
+            for (const item of shapes) {
+              const show = input.checked && item.sw.getLat() <= ne.getLat() && item.ne.getLat() >= sw.getLat()
+                && item.sw.getLng() <= ne.getLng() && item.ne.getLng() >= sw.getLng();
+              if (show === item.visible) continue;
+              if (!item.shape) item.shape = new kakao.maps.Polygon({
+                path:item.path, clickable:false, zIndex:layer.z ?? -10,
+                strokeColor:layer.color,strokeWeight:layer.weight ?? 1.5,strokeOpacity:0.88,
+                fillColor:layer.color,fillOpacity:layer.fill ?? 0.16
+              });
+              item.shape.setMap(show ? map : null);
+              item.visible = show;
+            }
+          }
+          kakao.maps.event.addListener(map,"idle",()=>{ if (input.checked) refreshReference(); });
           async function toggle() {
             status.hidden = true;
             if (input.checked && !shapes) {
@@ -10904,7 +10925,7 @@
                 input.checked = false;
               } finally { loading = null; }
             }
-            for (const shape of shapes || []) shape.setMap(input.checked ? map : null);
+            refreshReference();
             try { localStorage.setItem(key,input.checked ? "1":"0"); } catch {}
           }
           input.addEventListener("change",toggle);
